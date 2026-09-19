@@ -12,6 +12,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/nananek/misskey-files-proxy/internal/assets"
@@ -91,7 +92,10 @@ func (s *Server) handleAppDefault(w http.ResponseWriter, r *http.Request) {
 // handleKeyWithTrailingPath mirrors Misskey's `/files/:key/*` -> 301 to the
 // canonical `/files/:key`, preserving old URLs that had a filename appended.
 func (s *Server) handleKeyWithTrailingPath(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/files/"+r.PathValue("key"), http.StatusMovedPermanently)
+	// PathValue is percent-decoded, so re-encode it: the target must stay a
+	// single path segment and must not carry raw control bytes (CR/LF) into
+	// the Location header.
+	http.Redirect(w, r, "/files/"+url.PathEscape(r.PathValue("key")), http.StatusMovedPermanently)
 }
 
 // handleKey is the main entry point: redirect to R2 if already migrated, otherwise
