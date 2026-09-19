@@ -37,6 +37,49 @@ go build -o mfp-server ./cmd/server
 go build -o mfp-migrate ./cmd/migrate
 ```
 
+### Docker
+
+Images are built by CI (`.github/workflows/ci.yml`) and published to GHCR on
+every push to `master` (tagged `latest` and `sha-<commit>`) and on `vX.Y.Z`
+tags (tagged with the matching semver). The image ships both binaries;
+`mfp-server` is the default entrypoint.
+
+```sh
+docker pull ghcr.io/nananek/misskey-files-proxy:latest
+
+# server
+docker run -d --name misskey-files-proxy \
+  -v /path/to/config.yaml:/etc/misskey-files-proxy/config.yaml:ro \
+  -v /path/to/misskey/files:/files:ro \
+  -v misskey-files-proxy-state:/state \
+  -p 127.0.0.1:8081:8081 \
+  ghcr.io/nananek/misskey-files-proxy:latest
+
+# migrate (override the entrypoint)
+docker run --rm \
+  -v /path/to/config.yaml:/etc/misskey-files-proxy/config.yaml:ro \
+  -v /path/to/misskey/files:/files:ro \
+  -v misskey-files-proxy-state:/state \
+  --entrypoint /usr/local/bin/mfp-migrate \
+  ghcr.io/nananek/misskey-files-proxy:latest \
+  -config /etc/misskey-files-proxy/config.yaml -dry-run
+```
+
+Make sure `filesDir`/`statePath` in the mounted config match the paths you
+bind-mounted into the container (`/files` and somewhere under `/state` above).
+
+The first image push creates the GHCR package as **private** by default even
+though the repo is public; go to the package's settings on GitHub
+(`https://github.com/users/nananek/packages/container/misskey-files-proxy/settings`)
+and either link it to this repo or set visibility to public if you want
+anonymous `docker pull` to work.
+
+To build locally instead:
+
+```sh
+docker build -t misskey-files-proxy .
+```
+
 ## Configuring
 
 Copy `config.example.yaml` to `config.yaml` and fill it in (see comments
