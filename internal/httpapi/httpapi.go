@@ -30,6 +30,13 @@ type Server struct {
 	Logger        *slog.Logger
 }
 
+// filesCSP mirrors the Content-Security-Policy Misskey's own FileServerService sets
+// unconditionally (via a fastify onRequest hook, i.e. on every response regardless of
+// status code) for everything under /files: since served bytes are attacker-supplied
+// (arbitrary uploads), this keeps a served SVG/HTML from executing script or loading
+// anything cross-origin if it's ever opened directly rather than embedded.
+const filesCSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'"
+
 // Routes builds the HTTP handler for all routes this tool serves.
 //
 // Patterns are registered without a method prefix (matching any method) and each
@@ -42,7 +49,14 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/files/app-default.jpg", getOrHead(s.handleAppDefault))
 	mux.HandleFunc("/files/{key}", getOrHead(s.handleKey))
 	mux.HandleFunc("/files/{key}/{rest...}", getOrHead(s.handleKeyWithTrailingPath))
-	return mux
+	return withFilesCSP(mux)
+}
+
+func withFilesCSP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", filesCSP)
+		next.ServeHTTP(w, r)
+	})
 }
 
 // getOrHead rejects any method other than GET/HEAD before delegating; net/http
