@@ -34,10 +34,23 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("state: open: %w", err)
 	}
-	// SQLite only supports one writer at a time; the migrate CLI is the only writer
-	// and the server does read-only lookups, so a single connection avoids
-	// "database is locked" errors without needing WAL tuning.
+	// mfp-server and mfp-migrate are separate OS processes, each opening this same
+	// file independently: SetMaxOpenConns(1) only serializes access *within* one
+	// process's pool, so it does nothing about the other process's connection.
+	// WAL lets the server's readers proceed without blocking on migrate's writer
+	// (and vice versa) in the common case, and busy_timeout makes any connection
+	// that still hits a lock (e.g. mid-checkpoint) retry for a while instead of
+	// failing immediately with SQLITE_BUSY, which otherwise surfaces to an HTTP
+	// client as a 500 while a migration batch is running.
 	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA journal_mode = WAL`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("state: set journal_mode: %w", err)
+	}
+	if _, err := db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("state: set busy_timeout: %w", err)
+	}
 
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS migrated_files (

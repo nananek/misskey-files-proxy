@@ -2,7 +2,9 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -90,5 +92,65 @@ func TestStoreReopenPersists(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatal("expected persisted record to survive reopen")
+	}
+}
+
+// TestConcurrentWriterAndReaderDoNotHitSQLITE_BUSY simulates mfp-server (a reader)
+// and mfp-migrate (a writer) running as separate processes against the same state
+// file: two independent *Store handles, each with its own connection, hammering the
+// database at the same time. Without WAL + busy_timeout, this reliably produces
+// "database is locked (5) (SQLITE_BUSY)" on one side or the other.
+func TestConcurrentWriterAndReaderDoNotHitSQLITE_BUSY(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "state.sqlite3")
+
+	writer, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open writer: %v", err)
+	}
+	defer writer.Close()
+
+	reader, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open reader: %v", err)
+	}
+	defer reader.Close()
+
+	const n = 200
+	errs := make(chan error, 2*n)
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < n; i++ {
+			err := writer.MarkMigrated(ctx, MigratedFile{
+				AccessKey:   fmt.Sprintf("key-%d", i),
+				R2Key:       fmt.Sprintf("legacy/key-%d", i),
+				ContentType: "image/png",
+				Size:        1,
+				MigratedAt:  time.Now().UTC(),
+			})
+			if err != nil {
+				errs <- fmt.Errorf("MarkMigrated(%d): %w", i, err)
+			}
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < n; i++ {
+			if _, err := reader.Lookup(ctx, fmt.Sprintf("key-%d", i%10)); err != nil {
+				errs <- fmt.Errorf("Lookup(%d): %w", i, err)
+			}
+		}
+	}()
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Error(err)
 	}
 }
