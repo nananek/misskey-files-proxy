@@ -6,6 +6,8 @@
 package localstore
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,9 +15,43 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gabriel-vasile/mimetype"
 )
+
+// ErrInvalidKey is returned by StoragePath when a key cannot be one of Misskey's
+// physical access keys.
+var ErrInvalidKey = errors.New("localstore: invalid storage key")
+
+// ValidKey reports whether key is a plausible Misskey physical key (an
+// accessKey, thumbnailAccessKey, or webpublicAccessKey): a single, non-empty
+// path element with no separators and no NUL.
+//
+// Misskey generates every one of these as randomUUID(), optionally prefixed
+// with "thumbnail-"/"webpublic-", so no legitimate key contains "/", "\", or
+// NUL. Rejecting anything else keeps a poisoned drive_file row from making the
+// server or migrate read outside filesDir, and keeps invalid UTF-8/NUL out of
+// the Postgres query (which would otherwise reject it with SQLSTATE 22021).
+func ValidKey(key string) bool {
+	if key == "" || key == "." || key == ".." {
+		return false
+	}
+	if !utf8.ValidString(key) {
+		return false
+	}
+	return !strings.ContainsAny(key, "\x00/\\")
+}
+
+// StoragePath returns the on-disk path of key under filesDir. It refuses keys
+// that are not a single path element (see ValidKey), so the returned path is
+// always a direct child of filesDir.
+func StoragePath(filesDir, key string) (string, error) {
+	if !ValidKey(key) {
+		return "", fmt.Errorf("%w: %q", ErrInvalidKey, key)
+	}
+	return filepath.Join(filesDir, key), nil
+}
 
 // Role identifies which of the up-to-three physical files a drive_file row owns.
 type Role string
@@ -201,7 +237,10 @@ func ResolveHeaders(f *os.File, meta FileMeta) (contentType, dispositionName str
 // It returns an error (typically from os.Open, e.g. os.IsNotExist) when the physical
 // file is missing; callers should treat that the same as a not-found key.
 func ServeStoredFile(w http.ResponseWriter, r *http.Request, filesDir, key string, meta FileMeta) error {
-	path := filepath.Join(filesDir, key)
+	path, err := StoragePath(filesDir, key)
+	if err != nil {
+		return err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err

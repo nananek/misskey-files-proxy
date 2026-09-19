@@ -1,6 +1,61 @@
 package localstore
 
-import "testing"
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+)
+
+func TestValidKey(t *testing.T) {
+	valid := []string{
+		"3a4f0b1c-8d2e-4f5a-9b6c-7d8e9f0a1b2c",
+		"thumbnail-3a4f0b1c-8d2e-4f5a-9b6c-7d8e9f0a1b2c",
+		"webpublic-3a4f0b1c-8d2e-4f5a-9b6c-7d8e9f0a1b2c",
+		"abc123",
+		"with space.png",
+		"percent%2e%2e",
+	}
+	for _, k := range valid {
+		if !ValidKey(k) {
+			t.Errorf("ValidKey(%q) = false, want true", k)
+		}
+	}
+
+	invalid := []string{
+		"",
+		".",
+		"..",
+		"../outside",
+		"dir/key",
+		`dir\key`,
+		"../../../../etc/hostname",
+		"nul\x00byte",
+		"\xff\xfe",
+	}
+	for _, k := range invalid {
+		if ValidKey(k) {
+			t.Errorf("ValidKey(%q) = true, want false", k)
+		}
+	}
+}
+
+func TestStoragePath(t *testing.T) {
+	dir := t.TempDir()
+
+	got, err := StoragePath(dir, "abc123")
+	if err != nil {
+		t.Fatalf("StoragePath: %v", err)
+	}
+	if want := filepath.Join(dir, "abc123"); got != want {
+		t.Errorf("StoragePath = %q, want %q", got, want)
+	}
+
+	for _, k := range []string{"../outside", "dir/key", `dir\key`, "..", "", "\xff"} {
+		if _, err := StoragePath(dir, k); !errors.Is(err, ErrInvalidKey) {
+			t.Errorf("StoragePath(%q) err = %v, want ErrInvalidKey", k, err)
+		}
+	}
+}
 
 func TestRenameWithSuffix(t *testing.T) {
 	cases := []struct {

@@ -100,6 +100,15 @@ func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	ctx := r.Context()
 
+	// A key that cannot be one of Misskey's physical keys can never match a
+	// drive_file row either, so answer 404 up front. This also keeps invalid
+	// UTF-8/NUL out of the Postgres query, where it would otherwise surface as
+	// SQLSTATE 22021 and a 500.
+	if !localstore.ValidKey(key) {
+		serveNotFound(w, r)
+		return
+	}
+
 	rec, err := s.State.Lookup(ctx, key)
 	if err != nil {
 		s.logger().Error("state lookup failed", "key", key, "err", err)
