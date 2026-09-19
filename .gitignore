@@ -1,0 +1,4 @@
+/mfp-server
+/mfp-migrate
+/config.yaml
+*.sqlite3

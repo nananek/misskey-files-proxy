@@ -1,0 +1,134 @@
+// Package httpapi implements the /files/* HTTP routes, replicating the parts of
+// Misskey's own FileServerService that matter for storedInternal drive files, plus
+// the 302-redirect path for keys already migrated to R2.
+//
+// Note that serving never needs R2 write credentials or the AWS SDK: once a key is
+// migrated, all this package needs is the public base URL to redirect to. Only the
+// migrate command (internal/r2) needs actual R2 credentials.
+package httpapi
+
+import (
+	"bytes"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/nananek/misskey-files-proxy/internal/assets"
+	"github.com/nananek/misskey-files-proxy/internal/driveindex"
+	"github.com/nananek/misskey-files-proxy/internal/localstore"
+	"github.com/nananek/misskey-files-proxy/internal/state"
+)
+
+// Server wires together the drive_file index, the migration state store, and the
+// local ./files directory to answer /files/* requests.
+type Server struct {
+	FilesDir      string
+	Index         *driveindex.Index
+	State         *state.Store
+	PublicBaseURL string
+	Logger        *slog.Logger
+}
+
+// Routes builds the HTTP handler for all routes this tool serves.
+//
+// Patterns are registered without a method prefix (matching any method) and each
+// handler enforces GET/HEAD itself: mixing method-specific wildcards with a
+// method-specific literal at an overlapping path (e.g. "HEAD /files/{key}" vs.
+// "GET /files/app-default.jpg") trips net/http.ServeMux's ambiguity check at
+// registration time, since it can no longer tell which is more specific.
+func (s *Server) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/files/app-default.jpg", getOrHead(s.handleAppDefault))
+	mux.HandleFunc("/files/{key}", getOrHead(s.handleKey))
+	mux.HandleFunc("/files/{key}/{rest...}", getOrHead(s.handleKeyWithTrailingPath))
+	return mux
+}
+
+// getOrHead rejects any method other than GET/HEAD before delegating; net/http
+// itself takes care of not writing a body for HEAD requests handled via
+// http.ServeContent or an explicit method check like serveNotFound's.
+func getOrHead(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (s *Server) logger() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
+}
+
+// handleAppDefault mirrors FileServerService's fixed /files/app-default.jpg route,
+// including its Content-Type: image/jpeg quirk regardless of the actual asset bytes.
+func (s *Server) handleAppDefault(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "max-age=31536000, immutable")
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(assets.Placeholder))
+}
+
+// handleKeyWithTrailingPath mirrors Misskey's `/files/:key/*` -> 301 to the
+// canonical `/files/:key`, preserving old URLs that had a filename appended.
+func (s *Server) handleKeyWithTrailingPath(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/files/"+r.PathValue("key"), http.StatusMovedPermanently)
+}
+
+// handleKey is the main entry point: redirect to R2 if already migrated, otherwise
+// resolve against Misskey's drive_file table and stream from local disk.
+func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	ctx := r.Context()
+
+	rec, err := s.State.Lookup(ctx, key)
+	if err != nil {
+		s.logger().Error("state lookup failed", "key", key, "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if rec != nil {
+		http.Redirect(w, r, s.PublicBaseURL+"/"+rec.R2Key, http.StatusFound)
+		return
+	}
+
+	resolved, err := s.Index.ResolveByKey(ctx, key)
+	if err != nil {
+		if errors.Is(err, driveindex.ErrNotFound) {
+			serveNotFound(w, r)
+			return
+		}
+		s.logger().Error("drive index lookup failed", "key", key, "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+
+	if !resolved.StoredInternal {
+		// Not backed by a local file we know how to serve: either it's a remote/isLink
+		// federation file (out of scope, see plan) or it's already using Misskey's own
+		// built-in object storage. Mirror Misskey's own "unavailable" fallback.
+		w.Header().Set("Cache-Control", "max-age=86400")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	if err := localstore.ServeStoredFile(w, r, s.FilesDir, key, resolved.Meta); err != nil {
+		s.logger().Warn("stored file missing on disk despite drive_file row", "key", key, "err", err)
+		serveNotFound(w, r)
+		return
+	}
+}
+
+func serveNotFound(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "max-age=86400")
+	w.WriteHeader(http.StatusNotFound)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(assets.Placeholder)
+	}
+}

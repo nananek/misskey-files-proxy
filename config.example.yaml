@@ -1,0 +1,36 @@
+# Copy this to config.yaml (or point --config at your own path) and fill in real values.
+# Every field here can also be set via an environment variable (see README.md), which
+# is the recommended way to pass secrets rather than writing them into this file.
+
+listenAddr: "127.0.0.1:8081"
+
+# Misskey's ./files directory (storedInternal drive files). Mount read-only.
+filesDir: "/path/to/misskey/files"
+
+# SQLite database tracking which keys have been migrated to R2. Owned entirely by
+# this tool; unrelated to Misskey's own database.
+statePath: "/path/to/misskey-files-proxy/state.sqlite3"
+
+postgres:
+  # A read-only role is strongly recommended, e.g.:
+  #   CREATE ROLE misskey_files_proxy WITH LOGIN PASSWORD '...';
+  #   GRANT CONNECT ON DATABASE misskey TO misskey_files_proxy;
+  #   GRANT USAGE ON SCHEMA public TO misskey_files_proxy;
+  #   GRANT SELECT ON drive_file TO misskey_files_proxy;
+  dsn: "postgres://misskey_files_proxy:password@127.0.0.1:5432/misskey?sslmode=disable"
+
+r2:
+  # Cloudflare account id; used to derive the default R2 S3 API endpoint
+  # (https://<accountId>.r2.cloudflarestorage.com). Set `endpoint` instead to
+  # override, e.g. when testing against a local S3-compatible server.
+  accountId: ""
+  bucket: "misskey-files-proxy-legacy"
+  accessKeyId: ""
+  secretAccessKey: ""
+  # Prepended to every object key this tool writes. Keep this bucket/prefix
+  # separate from anything Misskey's own built-in object storage feature uses.
+  keyPrefix: "legacy/"
+  # Public custom-domain base URL objects are exposed at (only needed once you
+  # start running `migrate`; the server never talks to R2 directly, it only
+  # needs this to build redirect URLs).
+  publicBaseUrl: "https://media.example.com"
