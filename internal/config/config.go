@@ -11,8 +11,15 @@ import (
 
 // Config is the full configuration for both the server and migrate commands.
 type Config struct {
-	// ListenAddr is the address the HTTP server binds to, e.g. "127.0.0.1:8081".
+	// ListenAddr is the address the HTTP server binds to: either "host:port" for
+	// TCP (e.g. "127.0.0.1:8081"), or "unix:/path/to.sock" for a Unix domain socket.
 	ListenAddr string `yaml:"listenAddr"`
+
+	// ListenSocketMode, if set, chmods the socket file after creation (octal string,
+	// e.g. "0660"). Only meaningful when ListenAddr is a unix: socket; nginx usually
+	// runs as a different user/group than this process, so the socket's default
+	// permissions (governed by umask) often need loosening for it to connect.
+	ListenSocketMode string `yaml:"listenSocketMode"`
 
 	// FilesDir is Misskey's ./files directory (storedInternal files), read-only.
 	FilesDir string `yaml:"filesDir"`
@@ -82,6 +89,9 @@ func Load(path string) (*Config, error) {
 func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("MFP_LISTEN_ADDR"); v != "" {
 		cfg.ListenAddr = v
+	}
+	if v := os.Getenv("MFP_LISTEN_SOCKET_MODE"); v != "" {
+		cfg.ListenSocketMode = v
 	}
 	if v := os.Getenv("MFP_FILES_DIR"); v != "" {
 		cfg.FilesDir = v

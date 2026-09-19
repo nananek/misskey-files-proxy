@@ -89,6 +89,7 @@ keeping secrets out of the config file:
 | Env var | Overrides |
 |---|---|
 | `MFP_LISTEN_ADDR` | `listenAddr` |
+| `MFP_LISTEN_SOCKET_MODE` | `listenSocketMode` |
 | `MFP_FILES_DIR` | `filesDir` |
 | `MFP_STATE_PATH` | `statePath` |
 | `MFP_POSTGRES_DSN` | `postgres.dsn` |

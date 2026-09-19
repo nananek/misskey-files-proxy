@@ -5,7 +5,12 @@
 # before the catch-all `location / { proxy_pass http://misskey; }`.
 
 location /files/ {
+	# TCP (matches config.yaml's default listenAddr: "127.0.0.1:8081"):
 	proxy_pass http://127.0.0.1:8081;
+	# Or, if listenAddr is instead "unix:/run/misskey-files-proxy/server.sock"
+	# (set listenSocketMode so nginx's user/group can connect to it):
+	#proxy_pass http://unix:/run/misskey-files-proxy/server.sock:;
+
 	proxy_http_version 1.1;
 
 	# Preserve Range/If-Range for partial content requests (video/audio seeking).

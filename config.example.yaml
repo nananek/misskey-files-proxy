@@ -3,6 +3,11 @@
 # is the recommended way to pass secrets rather than writing them into this file.
 
 listenAddr: "127.0.0.1:8081"
+# Or listen on a Unix domain socket instead of TCP:
+#listenAddr: "unix:/run/misskey-files-proxy/server.sock"
+# Only used for a unix: listenAddr. Octal string; chmods the socket after creation
+# since nginx usually runs as a different user/group than this process.
+#listenSocketMode: "0660"
 
 # Misskey's ./files directory (storedInternal drive files). Mount read-only.
 filesDir: "/path/to/misskey/files"

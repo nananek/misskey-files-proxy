@@ -16,6 +16,7 @@ import (
 	"github.com/nananek/misskey-files-proxy/internal/config"
 	"github.com/nananek/misskey-files-proxy/internal/driveindex"
 	"github.com/nananek/misskey-files-proxy/internal/httpapi"
+	"github.com/nananek/misskey-files-proxy/internal/netutil"
 	"github.com/nananek/misskey-files-proxy/internal/state"
 )
 
@@ -56,8 +57,13 @@ func main() {
 		Logger:        logger,
 	}
 
+	ln, err := netutil.Listen(cfg.ListenAddr, cfg.ListenSocketMode)
+	if err != nil {
+		logger.Error("listen", "err", err)
+		os.Exit(1)
+	}
+
 	httpServer := &http.Server{
-		Addr:              cfg.ListenAddr,
 		Handler:           srv.Routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -73,7 +79,7 @@ func main() {
 	}()
 
 	logger.Info("listening", "addr", cfg.ListenAddr)
-	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 		logger.Error("server error", "err", err)
 		os.Exit(1)
 	}
