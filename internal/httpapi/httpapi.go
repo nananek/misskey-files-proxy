@@ -29,6 +29,10 @@ type Server struct {
 	State         *state.Store
 	PublicBaseURL string
 	Logger        *slog.Logger
+
+	// Upstream, if non-nil, receives /files/:key requests for keys this tool doesn't
+	// own (see NewUpstreamProxy). If nil, those are answered 404/204 locally.
+	Upstream http.Handler
 }
 
 // filesCSP mirrors the Content-Security-Policy Misskey's own FileServerService sets
@@ -99,7 +103,8 @@ func (s *Server) handleKeyWithTrailingPath(w http.ResponseWriter, r *http.Reques
 }
 
 // handleKey is the main entry point: redirect to R2 if already migrated, otherwise
-// resolve against Misskey's drive_file table and stream from local disk.
+// resolve against Misskey's drive_file table and stream from local disk. Keys that
+// are neither go to Upstream when one is configured.
 func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	ctx := r.Context()
@@ -127,6 +132,10 @@ func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
 	resolved, err := s.Index.ResolveByKey(ctx, key)
 	if err != nil {
 		if errors.Is(err, driveindex.ErrNotFound) {
+			if s.Upstream != nil {
+				s.Upstream.ServeHTTP(w, r)
+				return
+			}
 			serveNotFound(w, r)
 			return
 		}
@@ -137,8 +146,14 @@ func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
 
 	if !resolved.StoredInternal {
 		// Not backed by a local file we know how to serve: either it's a remote/isLink
-		// federation file (out of scope, see plan) or it's already using Misskey's own
-		// built-in object storage. Mirror Misskey's own "unavailable" fallback.
+		// federation file or it's already using Misskey's own built-in object storage.
+		// Misskey knows what to do with both (e.g. fetching an isLink file's uri on the
+		// fly), so hand it over when we can.
+		if s.Upstream != nil {
+			s.Upstream.ServeHTTP(w, r)
+			return
+		}
+		// Otherwise mirror Misskey's own "unavailable" fallback.
 		w.Header().Set("Cache-Control", "max-age=86400")
 		w.WriteHeader(http.StatusNoContent)
 		return

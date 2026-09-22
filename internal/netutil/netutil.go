@@ -5,16 +5,35 @@
 package netutil
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // unixSocketPrefix is the config.ListenAddr convention for a Unix domain socket,
 // e.g. "unix:/run/misskey-files-proxy/server.sock". Anything else is dialed as TCP.
 const unixSocketPrefix = "unix:"
+
+// DialContext returns a dial function for http.Transport that connects to addr, using
+// the same convention as Listen: "unix:/path/to.sock" for a Unix domain socket,
+// anything else as a TCP "host:port". The network/address http.Transport passes in
+// are ignored, since they come from the request URL, not from where the upstream
+// actually listens.
+func DialContext(addr string) func(ctx context.Context, network, address string) (net.Conn, error) {
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	if path, isUnix := strings.CutPrefix(addr, unixSocketPrefix); isUnix {
+		return func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, "unix", path)
+		}
+	}
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return d.DialContext(ctx, "tcp", addr)
+	}
+}
 
 // Listen opens the listener described by addr. If socketMode is non-empty (an octal
 // string like "0660"), it's applied to the socket file after creation — nginx

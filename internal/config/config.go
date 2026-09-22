@@ -27,6 +27,12 @@ type Config struct {
 	// StatePath is the path to the SQLite state database tracking R2 migration progress.
 	StatePath string `yaml:"statePath"`
 
+	// Upstream, if set, is where Misskey itself listens: "host:port" for TCP, or
+	// "unix:/path/to.sock" for a Unix domain socket (same convention as ListenAddr).
+	// /files/:key requests this tool doesn't own (not migrated, and not a
+	// storedInternal row) are reverse-proxied there instead of answered with 204/404.
+	Upstream string `yaml:"upstream"`
+
 	Postgres Postgres `yaml:"postgres"`
 	R2       R2       `yaml:"r2"`
 }
@@ -98,6 +104,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("MFP_STATE_PATH"); v != "" {
 		cfg.StatePath = v
+	}
+	if v := os.Getenv("MFP_UPSTREAM"); v != "" {
+		cfg.Upstream = v
 	}
 	if v := os.Getenv("MFP_POSTGRES_DSN"); v != "" {
 		cfg.Postgres.DSN = v

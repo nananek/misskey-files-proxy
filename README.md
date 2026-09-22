@@ -22,6 +22,10 @@ For `GET/HEAD /files/:key`:
    - Match, but `storedInternal = false`: **204** (this covers Misskey's own
      built-in object-storage uploads and remote/federated proxy files — both
      out of scope here, see "Known limitations" below).
+   - If `upstream` is configured, both of the cases above are instead
+     reverse-proxied to Misskey itself, unchanged, so it answers them exactly
+     as it would without this tool in front (e.g. fetching a remote file's
+     `uri` on the fly).
    - Match, `storedInternal = true`: stream the file straight from
      `<filesDir>/:key`, with the same Content-Type/Content-Disposition/
      Cache-Control/Range behavior Misskey's own file server would produce.
@@ -92,6 +96,7 @@ keeping secrets out of the config file:
 | `MFP_LISTEN_SOCKET_MODE` | `listenSocketMode` |
 | `MFP_FILES_DIR` | `filesDir` |
 | `MFP_STATE_PATH` | `statePath` |
+| `MFP_UPSTREAM` | `upstream` |
 | `MFP_POSTGRES_DSN` | `postgres.dsn` |
 | `MFP_R2_ACCOUNT_ID` | `r2.accountId` |
 | `MFP_R2_ENDPOINT` | `r2.endpoint` |
@@ -166,7 +171,8 @@ automated cleanup path, on purpose.
 - **Remote/federated proxy files** (`isLink = true`, `storedInternal = false`,
   served by downloading `uri` on the fly): treated the same as any other
   `storedInternal = false` row, i.e. a 204. Misskey's own live-download-and-
-  proxy behavior for these is not reimplemented.
+  proxy behavior for these is not reimplemented; set `upstream` to have
+  Misskey answer them instead.
 - **Misskey's built-in `useObjectStorage` feature**: not read, not written,
   not coordinated with. Rows already using it look like any other
   `storedInternal = false` row to this tool (204). The R2 bucket/prefix this

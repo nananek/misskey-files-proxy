@@ -12,6 +12,14 @@ listenAddr: "127.0.0.1:8081"
 # Misskey's ./files directory (storedInternal drive files). Mount read-only.
 filesDir: "/path/to/misskey/files"
 
+# Where Misskey itself listens. If set, /files/:key requests for keys this tool
+# doesn't own (not migrated, not a storedInternal row: remote/federated files,
+# Misskey's own object-storage uploads, unknown keys) are reverse-proxied there
+# instead of being answered 204/404. Same "host:port" / "unix:/path" convention
+# as listenAddr.
+#upstream: "127.0.0.1:3000"
+#upstream: "unix:/run/misskey/misskey.sock"
+
 # SQLite database tracking which keys have been migrated to R2. Owned entirely by
 # this tool; unrelated to Misskey's own database.
 statePath: "/path/to/misskey-files-proxy/state.sqlite3"

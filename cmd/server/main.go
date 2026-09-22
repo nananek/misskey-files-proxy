@@ -56,6 +56,10 @@ func main() {
 		PublicBaseURL: cfg.R2.PublicBaseURL,
 		Logger:        logger,
 	}
+	if cfg.Upstream != "" {
+		srv.Upstream = httpapi.NewUpstreamProxy(cfg.Upstream, logger)
+		logger.Info("passing unowned keys to upstream", "upstream", cfg.Upstream)
+	}
 
 	ln, err := netutil.Listen(cfg.ListenAddr, cfg.ListenSocketMode)
 	if err != nil {

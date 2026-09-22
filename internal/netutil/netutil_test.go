@@ -89,3 +89,39 @@ func TestListenRemovesStaleSocket(t *testing.T) {
 	}
 	defer ln.Close()
 }
+
+func TestDialContextUnixSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "up.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	// The network/address arguments come from the request URL and must be ignored.
+	conn, err := DialContext("unix:"+path)(t.Context(), "tcp", "upstream:80")
+	if err != nil {
+		t.Fatalf("DialContext: %v", err)
+	}
+	defer conn.Close()
+	if conn.RemoteAddr().Network() != "unix" {
+		t.Errorf("dialed %s, want unix", conn.RemoteAddr().Network())
+	}
+}
+
+func TestDialContextTCP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	conn, err := DialContext(ln.Addr().String())(t.Context(), "tcp", "upstream:80")
+	if err != nil {
+		t.Fatalf("DialContext: %v", err)
+	}
+	defer conn.Close()
+	if got := conn.RemoteAddr().String(); got != ln.Addr().String() {
+		t.Errorf("dialed %s, want %s", got, ln.Addr())
+	}
+}
