@@ -9,6 +9,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -21,11 +22,17 @@ import (
 	"github.com/nananek/misskey-files-proxy/internal/state"
 )
 
+// driveIndex is the part of driveindex.Index handleKey needs; an interface so
+// tests can stand in for Postgres.
+type driveIndex interface {
+	ResolveByKey(ctx context.Context, key string) (driveindex.ResolvedFile, error)
+}
+
 // Server wires together the drive_file index, the migration state store, and the
 // local ./files directory to answer /files/* requests.
 type Server struct {
 	FilesDir      string
-	Index         *driveindex.Index
+	Index         driveIndex
 	State         *state.Store
 	PublicBaseURL string
 	Logger        *slog.Logger
@@ -54,12 +61,17 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/files/app-default.jpg", getOrHead(s.handleAppDefault))
 	mux.HandleFunc("/files/{key}", getOrHead(s.handleKey))
 	mux.HandleFunc("/files/{key}/{rest...}", getOrHead(s.handleKeyWithTrailingPath))
-	return withFilesCSP(mux)
+	return withFilesHeaders(mux)
 }
 
-func withFilesCSP(next http.Handler) http.Handler {
+// withFilesHeaders sets the headers every /files response carries regardless of
+// which path answers it (local file, redirect, placeholder, or upstream relay):
+// the CSP above, and nosniff so a browser never re-interprets served upload bytes
+// (e.g. HTML/SVG downgraded to application/octet-stream) as active content.
+func withFilesHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", filesCSP)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -125,6 +137,20 @@ func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rec != nil {
+		// The state store alone must not keep a deleted file reachable: only
+		// redirect while the drive_file row still exists. A lookup error other
+		// than not-found (e.g. Postgres briefly unreachable) is not a deletion,
+		// so keep redirecting then rather than taking every migrated file down
+		// with the database.
+		if s.Index != nil {
+			if _, err := s.Index.ResolveByKey(ctx, key); err != nil {
+				if errors.Is(err, driveindex.ErrNotFound) {
+					serveNotFound(w, r)
+					return
+				}
+				s.logger().Warn("drive index lookup failed for migrated key, redirecting anyway", "key", key, "err", err)
+			}
+		}
 		http.Redirect(w, r, s.PublicBaseURL+"/"+rec.R2Key, http.StatusFound)
 		return
 	}

@@ -1,12 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/nananek/misskey-files-proxy/internal/assets"
 	"github.com/nananek/misskey-files-proxy/internal/netutil"
 )
 
@@ -46,10 +51,12 @@ func NewUpstreamProxy(addr string, logger *slog.Logger) http.Handler {
 			MaxIdleConnsPerHost:   16,
 			IdleConnTimeout:       90 * time.Second,
 		},
-		// Routes already sets the /files Content-Security-Policy on every response;
-		// Misskey sets the same one, so drop its copy rather than send it twice.
+		// Routes already sets the /files Content-Security-Policy and nosniff on
+		// every response; drop upstream's copies rather than send them twice.
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del("Content-Security-Policy")
+			res.Header.Del("X-Content-Type-Options")
+			suppressHTMLResponse(res)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -57,4 +64,55 @@ func NewUpstreamProxy(addr string, logger *slog.Logger) http.Handler {
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}
+}
+
+// suppressHTMLResponse replaces a successful HTML upstream response with the
+// same 404 placeholder serveNotFound sends. Misskey's file server never answers
+// a /files key with HTML (uploads that are not browser-safe types are served as
+// application/octet-stream), so HTML here means the request fell through to the
+// web client's catch-all page instead of the file routes; relaying that document
+// under /files would put an HTML page on the file origin. Redirects are left
+// alone even though their bodies are HTML: the status gate below only matches
+// responses that would otherwise be served as the file itself.
+func suppressHTMLResponse(res *http.Response) {
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
+		return
+	}
+	// A missing Content-Type is suppressed too: relayed as-is, the response
+	// would be content-sniffed by the next hop or the browser. Legitimate file
+	// responses always carry one.
+	contentTypes := res.Header.Values("Content-Type")
+	if len(contentTypes) > 0 {
+		html := false
+		for _, contentType := range contentTypes {
+			mediaType, _, _ := strings.Cut(contentType, ";")
+			switch strings.ToLower(strings.TrimSpace(mediaType)) {
+			case "text/html", "application/xhtml+xml":
+				html = true
+			}
+		}
+		if !html {
+			return
+		}
+	}
+
+	body := assets.Placeholder
+	if res.Request != nil && res.Request.Method == http.MethodHead {
+		body = nil
+	}
+	res.Body.Close()
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	res.ContentLength = int64(len(body))
+	res.StatusCode = http.StatusNotFound
+	res.Status = strconv.Itoa(http.StatusNotFound) + " " + http.StatusText(http.StatusNotFound)
+	res.Trailer = nil
+	for _, h := range []string{
+		"Accept-Ranges", "Content-Disposition", "Content-Encoding",
+		"Content-Range", "ETag", "Last-Modified", "Set-Cookie", "Trailer",
+	} {
+		res.Header.Del(h)
+	}
+	res.Header.Set("Content-Type", "image/png")
+	res.Header.Set("Cache-Control", "max-age=86400")
+	res.Header.Set("Content-Length", strconv.Itoa(len(body)))
 }

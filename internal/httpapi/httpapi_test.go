@@ -1,11 +1,18 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/nananek/misskey-files-proxy/internal/driveindex"
+	"github.com/nananek/misskey-files-proxy/internal/state"
 )
 
 // The trailing-path 301 re-encodes the (percent-decoded) key, so a key carrying
@@ -71,6 +78,75 @@ func TestInvalidKeyReturns404(t *testing.T) {
 
 		if rr.Code != http.StatusNotFound {
 			t.Errorf("%s: status = %d, want %d", target, rr.Code, http.StatusNotFound)
+		}
+	}
+}
+
+// Every /files response carries nosniff, whichever path answers it, so served
+// upload bytes are never re-interpreted as a more active content type.
+func TestFilesResponsesCarryNosniff(t *testing.T) {
+	srv := &Server{}
+
+	for _, target := range []string{"/files/app-default.jpg", "/files/%00", "/files/abc/photo.png"} {
+		rr := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, target, nil))
+		if got := rr.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("%s: X-Content-Type-Options = %q, want nosniff", target, got)
+		}
+	}
+}
+
+type fakeDriveIndex struct {
+	resolved driveindex.ResolvedFile
+	err      error
+}
+
+func (f fakeDriveIndex) ResolveByKey(context.Context, string) (driveindex.ResolvedFile, error) {
+	return f.resolved, f.err
+}
+
+// A migrated key redirects only while its drive_file row still exists; once the
+// row is gone the answer is the 404 placeholder, not the public object URL. A
+// database error is not a deletion, so the redirect still happens then.
+func TestMigratedKeyRedirectRequiresDriveRow(t *testing.T) {
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.sqlite3"))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	defer st.Close()
+	if err := st.MarkMigrated(context.Background(), state.MigratedFile{
+		AccessKey:   "migrated-key",
+		R2Key:       "migrated-key",
+		ContentType: "image/png",
+		Size:        1,
+		MigratedAt:  time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("MarkMigrated: %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		index      fakeDriveIndex
+		wantStatus int
+	}{
+		{"row exists", fakeDriveIndex{resolved: driveindex.ResolvedFile{StoredInternal: true}}, http.StatusFound},
+		{"row deleted", fakeDriveIndex{err: driveindex.ErrNotFound}, http.StatusNotFound},
+		{"database error", fakeDriveIndex{err: errors.New("connection refused")}, http.StatusFound},
+	}
+	for _, c := range cases {
+		srv := &Server{Index: c.index, State: st, PublicBaseURL: "https://files.example"}
+		rr := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/files/migrated-key", nil))
+
+		if rr.Code != c.wantStatus {
+			t.Errorf("%s: status = %d, want %d", c.name, rr.Code, c.wantStatus)
+		}
+		if c.wantStatus == http.StatusFound {
+			if got, want := rr.Header().Get("Location"), "https://files.example/migrated-key"; got != want {
+				t.Errorf("%s: Location = %q, want %q", c.name, got, want)
+			}
+		} else if loc := rr.Header().Get("Location"); loc != "" {
+			t.Errorf("%s: Location = %q, want none", c.name, loc)
 		}
 	}
 }

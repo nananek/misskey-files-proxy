@@ -14,8 +14,10 @@ SQLite database it fully owns.
 For `GET/HEAD /files/:key`:
 
 1. Look up `:key` in its own SQLite state store. If it's there, the key has
-   already been migrated: **302** straight to its R2 public URL. Postgres is
-   never even queried in this case.
+   already been migrated: **302** to its R2 public URL, as long as the
+   `drive_file` row still exists (a deleted file stops redirecting and answers
+   **404** instead). If Postgres cannot be reached to check, the redirect still
+   happens, so migrated files stay available while the database is down.
 2. Otherwise, look up `:key` against Misskey's `drive_file` table
    (`accessKey`/`thumbnailAccessKey`/`webpublicAccessKey`).
    - No match: **404** + a placeholder image.

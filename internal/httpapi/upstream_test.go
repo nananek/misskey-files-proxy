@@ -1,12 +1,16 @@
 package httpapi
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"testing"
+
+	"github.com/nananek/misskey-files-proxy/internal/assets"
 )
 
 // startUnixUpstream serves h on a Unix domain socket and returns its path.
@@ -32,11 +36,12 @@ func TestUpstreamProxyOverUnixSocket(t *testing.T) {
 		gotHost, gotPath = r.Host, r.URL.Path
 		gotXFF, gotProto = r.Header.Get("X-Forwarded-For"), r.Header.Get("X-Forwarded-Proto")
 		w.Header().Set("Content-Security-Policy", filesCSP)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = io.WriteString(w, "remote-bytes")
 	}))
 
-	h := withFilesCSP(NewUpstreamProxy("unix:"+sock, nil))
+	h := withFilesHeaders(NewUpstreamProxy("unix:"+sock, nil))
 	req := httptest.NewRequest(http.MethodGet, "https://misskey.example/files/webpublic-abc", nil)
 	req.Header.Set("X-Forwarded-For", "203.0.113.7")
 	req.Header.Set("X-Forwarded-Proto", "https")
@@ -54,6 +59,9 @@ func TestUpstreamProxyOverUnixSocket(t *testing.T) {
 	}
 	if csp := rr.Header().Values("Content-Security-Policy"); len(csp) != 1 || csp[0] != filesCSP {
 		t.Errorf("Content-Security-Policy = %q, want exactly [%q]", csp, filesCSP)
+	}
+	if v := rr.Header().Values("X-Content-Type-Options"); len(v) != 1 || v[0] != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want exactly [nosniff]", v)
 	}
 	if gotHost != "misskey.example" {
 		t.Errorf("upstream Host = %q, want misskey.example", gotHost)
@@ -94,5 +102,70 @@ func TestUpstreamProxyUnreachableIs502(t *testing.T) {
 
 	if rr.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rr.Code)
+	}
+}
+
+// A successful HTML answer from upstream is not a file response (Misskey serves
+// non-browser-safe uploads as application/octet-stream), so it is replaced with
+// the 404 placeholder instead of being relayed under /files.
+func TestUpstreamProxySuppressesHTMLResponse(t *testing.T) {
+	for _, contentType := range []string{"text/html; charset=utf-8", "Text/HTML", "application/xhtml+xml", ""} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if contentType == "" {
+				w.Header()["Content-Type"] = nil
+			} else {
+				w.Header().Set("Content-Type", contentType)
+			}
+			w.Header().Set("ETag", `"abc"`)
+			_, _ = io.WriteString(w, "<!doctype html><title>app</title>")
+		}))
+
+		h := withFilesHeaders(NewUpstreamProxy(upstream.Listener.Addr().String(), nil))
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/files/somekey", nil))
+		upstream.Close()
+
+		if rr.Code != http.StatusNotFound {
+			t.Errorf("%s: status = %d, want 404", contentType, rr.Code)
+		}
+		if ct := rr.Header().Get("Content-Type"); ct != "image/png" {
+			t.Errorf("%s: Content-Type = %q, want image/png", contentType, ct)
+		}
+		if !bytes.Equal(rr.Body.Bytes(), assets.Placeholder) {
+			t.Errorf("%s: body is not the placeholder image", contentType)
+		}
+		if got := rr.Header().Get("Content-Length"); got != strconv.Itoa(rr.Body.Len()) {
+			t.Errorf("%s: Content-Length = %q, body is %d bytes", contentType, got, rr.Body.Len())
+		}
+		if etag := rr.Header().Get("ETag"); etag != "" {
+			t.Errorf("%s: ETag = %q, want it dropped", contentType, etag)
+		}
+	}
+}
+
+// Non-HTML file bytes and HTML-bodied redirects pass through unchanged.
+func TestUpstreamProxyPassesFileAndRedirectThrough(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/files/redirect-key" {
+			http.Redirect(w, r, "/proxy/static.webp", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = io.WriteString(w, "<html>uploaded bytes</html>")
+	}))
+	defer upstream.Close()
+
+	h := NewUpstreamProxy(upstream.Listener.Addr().String(), nil)
+
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/files/upload-key", nil))
+	if rr.Code != http.StatusOK || rr.Body.String() != "<html>uploaded bytes</html>" {
+		t.Errorf("file response = %d %q, want 200 with the uploaded bytes", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/files/redirect-key", nil))
+	if rr.Code != http.StatusFound || rr.Header().Get("Location") != "/proxy/static.webp" {
+		t.Errorf("redirect response = %d Location %q, want 302 to /proxy/static.webp", rr.Code, rr.Header().Get("Location"))
 	}
 }
