@@ -140,9 +140,9 @@ func symlink(t *testing.T, target, link string) {
 	}
 }
 
-// A key whose entry is a link leading outside filesDir is refused, whether the
-// link target is written relative or absolute; a link to another file inside
-// filesDir still serves.
+// A key whose entry is a symbolic link is refused wherever the link points,
+// whether the target is written relative or absolute and whether it stays
+// inside filesDir or leaves it.
 func TestOpenStoredFileConfinesLinksToFilesDir(t *testing.T) {
 	filesDir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.txt")
@@ -155,7 +155,7 @@ func TestOpenStoredFileConfinesLinksToFilesDir(t *testing.T) {
 	symlink(t, outside, filepath.Join(filesDir, "chain-target-key"))
 	symlink(t, "chain-target-key", filepath.Join(filesDir, "chain-key"))
 
-	for _, key := range []string{"absolute-outside-key", "relative-outside-key", "chain-key"} {
+	for _, key := range []string{"absolute-outside-key", "relative-outside-key", "inside-key", "chain-key"} {
 		f, err := OpenStoredFile(filesDir, key)
 		if err == nil {
 			f.Close()
@@ -163,7 +163,7 @@ func TestOpenStoredFileConfinesLinksToFilesDir(t *testing.T) {
 		}
 	}
 
-	for _, key := range []string{"real-key", "inside-key"} {
+	for _, key := range []string{"real-key"} {
 		f, err := OpenStoredFile(filesDir, key)
 		if err != nil {
 			t.Fatalf("OpenStoredFile(%q): %v", key, err)

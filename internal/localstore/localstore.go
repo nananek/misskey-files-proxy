@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -234,10 +235,11 @@ func ResolveHeaders(f *os.File, meta FileMeta) (contentType, dispositionName str
 }
 
 // OpenStoredFile opens the physical file for key under filesDir. The open is
-// confined to filesDir via os.Root: a symbolic link stored under a key may point
-// at another file inside filesDir, but a link (relative or absolute) that leads
-// outside it is refused rather than followed, and so is anything that is not a
-// regular file. Callers get the same not-exist error as os.Open for a missing key.
+// confined to filesDir via os.Root, and a symbolic link stored under a key is
+// refused rather than followed wherever it points: Misskey writes drive files
+// as regular files, so a link under a key is never one of its own. Anything
+// that is not a regular file is refused too. Callers get the same not-exist
+// error as os.Open for a missing key.
 func OpenStoredFile(filesDir, key string) (*os.File, error) {
 	if !ValidKey(key) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidKey, key)
@@ -249,34 +251,29 @@ func OpenStoredFile(filesDir, key string) (*os.File, error) {
 	defer root.Close()
 
 	// Refuse non-regular entries before opening: opening a FIFO or device could
-	// block or have side effects. A link is checked through its target, which
-	// Root.Stat resolves without leaving filesDir.
+	// block or have side effects.
 	info, err := root.Lstat(key)
 	if err != nil {
 		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		info, err = root.Stat(key)
-		if err != nil {
-			return nil, err
-		}
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: %q", ErrNotRegularFile, key)
 	}
 
-	f, err := root.Open(key)
+	// O_NONBLOCK keeps a swap to a FIFO between the check and the open from
+	// blocking; it has no effect on reads from a regular file.
+	f, err := root.OpenFile(key, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	// The entry could have been swapped between the check above and the open;
-	// confirm what was actually opened before handing it out.
-	info, err = f.Stat()
+	// confirm what was actually opened is the same regular file.
+	opened, err := f.Stat()
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 		f.Close()
 		return nil, fmt.Errorf("%w: %q", ErrNotRegularFile, key)
 	}
@@ -289,7 +286,7 @@ func OpenStoredFile(filesDir, key string) (*os.File, error) {
 // Range/If-Range/HEAD handling to net/http's ServeContent.
 //
 // It returns an error when the physical file is missing (os.IsNotExist), is not a
-// regular file, or is a link leading outside filesDir; callers should treat all of
+// regular file, or is a symbolic link; callers should treat all of
 // these the same as a not-found key.
 func ServeStoredFile(w http.ResponseWriter, r *http.Request, filesDir, key string, meta FileMeta) error {
 	f, err := OpenStoredFile(filesDir, key)

@@ -18,6 +18,10 @@ For `GET/HEAD /files/:key`:
    `drive_file` row still exists (a deleted file stops redirecting and answers
    **404** instead). If Postgres cannot be reached to check, the redirect still
    happens, so migrated files stay available while the database is down.
+   The 302 itself carries the same CSP and `nosniff` headers as local
+   responses; the object response at the R2 public URL does not, so set
+   `X-Content-Type-Options: nosniff` and a restrictive
+   `Content-Security-Policy` on the R2 custom domain as well.
 2. Otherwise, look up `:key` against Misskey's `drive_file` table
    (`accessKey`/`thumbnailAccessKey`/`webpublicAccessKey`).
    - No match: **404** + a placeholder image.

@@ -169,3 +169,49 @@ func TestUpstreamProxyPassesFileAndRedirectThrough(t *testing.T) {
 		t.Errorf("redirect response = %d Location %q, want 302 to /proxy/static.webp", rr.Code, rr.Header().Get("Location"))
 	}
 }
+
+// HTML is suppressed on error responses and with an empty Content-Type too,
+// and no upstream header survives the replacement. HEAD keeps the
+// placeholder's Content-Length.
+func TestUpstreamProxySuppressesErrorHTMLResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		method      string
+	}{
+		{"error html", http.StatusInternalServerError, "text/html", http.MethodGet},
+		{"not found html", http.StatusNotFound, "text/html; charset=utf-8", http.MethodGet},
+		{"empty content type", http.StatusOK, "", http.MethodGet},
+		{"head html", http.StatusOK, "text/html", http.MethodHead},
+	} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header()["Content-Type"] = []string{tc.contentType}
+			w.Header().Set("Refresh", "0; url=/elsewhere")
+			w.Header().Set("Location", "/elsewhere")
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, "<!doctype html><title>app</title>")
+		}))
+
+		h := withFilesHeaders(NewUpstreamProxy(upstream.Listener.Addr().String(), nil))
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(tc.method, "/files/somekey", nil))
+		upstream.Close()
+
+		if rr.Code != http.StatusNotFound {
+			t.Errorf("%s: status = %d, want 404", tc.name, rr.Code)
+		}
+		if got := rr.Header().Get("Refresh"); got != "" {
+			t.Errorf("%s: Refresh = %q, want it dropped", tc.name, got)
+		}
+		if got := rr.Header().Get("Location"); got != "" {
+			t.Errorf("%s: Location = %q, want it dropped", tc.name, got)
+		}
+		if got := rr.Header().Get("Content-Length"); got != strconv.Itoa(len(assets.Placeholder)) {
+			t.Errorf("%s: Content-Length = %q, want %d", tc.name, got, len(assets.Placeholder))
+		}
+		if tc.method == http.MethodGet && !bytes.Equal(rr.Body.Bytes(), assets.Placeholder) {
+			t.Errorf("%s: body is not the placeholder image", tc.name)
+		}
+	}
+}

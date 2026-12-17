@@ -143,7 +143,12 @@ func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
 		// so keep redirecting then rather than taking every migrated file down
 		// with the database.
 		if s.Index != nil {
-			if _, err := s.Index.ResolveByKey(ctx, key); err != nil {
+			// Bound the check: a hung database must not hold migrated-file
+			// responses hostage. On timeout the fail-open path below applies.
+			checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, err := s.Index.ResolveByKey(checkCtx, key)
+			cancel()
+			if err != nil {
 				if errors.Is(err, driveindex.ErrNotFound) {
 					serveNotFound(w, r)
 					return
