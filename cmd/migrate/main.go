@@ -106,13 +106,10 @@ func main() {
 }
 
 func migrateOne(ctx context.Context, filesDir string, r2Client *r2.Client, st *state.Store, c driveindex.MigrationCandidate, dryRun bool, logger *slog.Logger) error {
-	path, err := localstore.StoragePath(filesDir, c.Key)
-	if err != nil {
-		// A drive_file row whose key is not a single path element would make us
-		// read outside filesDir; fail loudly instead of uploading whatever is there.
-		return err
-	}
-	f, err := os.Open(path)
+	// OpenStoredFile refuses keys that are not a single path element and links
+	// that lead outside filesDir; fail loudly instead of uploading whatever is
+	// there.
+	f, err := localstore.OpenStoredFile(filesDir, c.Key)
 	if err != nil {
 		return err
 	}

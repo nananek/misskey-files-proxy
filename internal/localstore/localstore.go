@@ -24,6 +24,10 @@ import (
 // physical access keys.
 var ErrInvalidKey = errors.New("localstore: invalid storage key")
 
+// ErrNotRegularFile is returned by OpenStoredFile when the entry for a key exists
+// but is not a regular file (a directory, device, FIFO, or a link to one).
+var ErrNotRegularFile = errors.New("localstore: not a regular file")
+
 // ValidKey reports whether key is a plausible Misskey physical key (an
 // accessKey, thumbnailAccessKey, or webpublicAccessKey): a single, non-empty
 // path element with no separators and no NUL.
@@ -229,19 +233,66 @@ func ResolveHeaders(f *os.File, meta FileMeta) (contentType, dispositionName str
 	return SafeContentType(detectedMime), RenameWithSuffix(meta.Name, suffix, detectedExt), nil
 }
 
+// OpenStoredFile opens the physical file for key under filesDir. The open is
+// confined to filesDir via os.Root: a symbolic link stored under a key may point
+// at another file inside filesDir, but a link (relative or absolute) that leads
+// outside it is refused rather than followed, and so is anything that is not a
+// regular file. Callers get the same not-exist error as os.Open for a missing key.
+func OpenStoredFile(filesDir, key string) (*os.File, error) {
+	if !ValidKey(key) {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidKey, key)
+	}
+	root, err := os.OpenRoot(filesDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	// Refuse non-regular entries before opening: opening a FIFO or device could
+	// block or have side effects. A link is checked through its target, which
+	// Root.Stat resolves without leaving filesDir.
+	info, err := root.Lstat(key)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		info, err = root.Stat(key)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %q", ErrNotRegularFile, key)
+	}
+
+	f, err := root.Open(key)
+	if err != nil {
+		return nil, err
+	}
+	// The entry could have been swapped between the check above and the open;
+	// confirm what was actually opened before handing it out.
+	info, err = f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%w: %q", ErrNotRegularFile, key)
+	}
+	return f, nil
+}
+
 // ServeStoredFile streams a storedInternal drive file (original, thumbnail, or
 // webpublic variant) straight from filesDir/key, setting the same headers Misskey's
 // own FileServerDriveHandler would for the `stored` (non-remote) case, and delegating
 // Range/If-Range/HEAD handling to net/http's ServeContent.
 //
-// It returns an error (typically from os.Open, e.g. os.IsNotExist) when the physical
-// file is missing; callers should treat that the same as a not-found key.
+// It returns an error when the physical file is missing (os.IsNotExist), is not a
+// regular file, or is a link leading outside filesDir; callers should treat all of
+// these the same as a not-found key.
 func ServeStoredFile(w http.ResponseWriter, r *http.Request, filesDir, key string, meta FileMeta) error {
-	path, err := StoragePath(filesDir, key)
-	if err != nil {
-		return err
-	}
-	f, err := os.Open(path)
+	f, err := OpenStoredFile(filesDir, key)
 	if err != nil {
 		return err
 	}
