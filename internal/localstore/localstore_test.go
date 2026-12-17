@@ -2,6 +2,10 @@ package localstore
 
 import (
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -119,5 +123,97 @@ func TestContentDispositionQuoteAndBackslashSanitized(t *testing.T) {
 	want := `inline; filename="evil_.png"; filename*=UTF-8''evil%22.png`
 	if got != want {
 		t.Errorf("ContentDisposition = %q, want %q", got, want)
+	}
+}
+
+func writeFile(t *testing.T, path, contents string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+		t.Fatalf("WriteFile %s: %v", path, err)
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+}
+
+// A key whose entry is a symbolic link is refused wherever the link points,
+// whether the target is written relative or absolute and whether it stays
+// inside filesDir or leaves it.
+func TestOpenStoredFileConfinesLinksToFilesDir(t *testing.T) {
+	filesDir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	writeFile(t, outside, "outside")
+	writeFile(t, filepath.Join(filesDir, "real-key"), "inside")
+
+	symlink(t, outside, filepath.Join(filesDir, "absolute-outside-key"))
+	symlink(t, filepath.Join("..", filepath.Base(filepath.Dir(outside)), "outside.txt"), filepath.Join(filesDir, "relative-outside-key"))
+	symlink(t, "real-key", filepath.Join(filesDir, "inside-key"))
+	symlink(t, outside, filepath.Join(filesDir, "chain-target-key"))
+	symlink(t, "chain-target-key", filepath.Join(filesDir, "chain-key"))
+
+	for _, key := range []string{"absolute-outside-key", "relative-outside-key", "inside-key", "chain-key"} {
+		f, err := OpenStoredFile(filesDir, key)
+		if err == nil {
+			f.Close()
+			t.Errorf("OpenStoredFile(%q) succeeded, want refusal", key)
+		}
+	}
+
+	for _, key := range []string{"real-key"} {
+		f, err := OpenStoredFile(filesDir, key)
+		if err != nil {
+			t.Fatalf("OpenStoredFile(%q): %v", key, err)
+		}
+		body, err := io.ReadAll(f)
+		f.Close()
+		if err != nil || string(body) != "inside" {
+			t.Errorf("OpenStoredFile(%q) body = %q, err = %v", key, body, err)
+		}
+	}
+
+	if _, err := OpenStoredFile(filesDir, "missing-key"); !os.IsNotExist(err) {
+		t.Errorf("missing key err = %v, want not-exist", err)
+	}
+}
+
+// Directories and links to directories are not served as files.
+func TestOpenStoredFileRefusesNonRegularFiles(t *testing.T) {
+	filesDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(filesDir, "dir-key"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, "dir-key", filepath.Join(filesDir, "dir-link-key"))
+
+	for _, key := range []string{"dir-key", "dir-link-key"} {
+		f, err := OpenStoredFile(filesDir, key)
+		if err == nil {
+			f.Close()
+			t.Errorf("OpenStoredFile(%q) succeeded, want ErrNotRegularFile", key)
+		} else if !errors.Is(err, ErrNotRegularFile) {
+			t.Errorf("OpenStoredFile(%q) err = %v, want ErrNotRegularFile", key, err)
+		}
+	}
+}
+
+// ServeStoredFile answers a refused key with an error and writes nothing, so the
+// caller can fall back to its not-found response.
+func TestServeStoredFileRefusesOutsideLink(t *testing.T) {
+	filesDir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	writeFile(t, outside, "outside")
+	symlink(t, outside, filepath.Join(filesDir, "link-key"))
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/files/link-key", nil)
+	err := ServeStoredFile(rr, req, filesDir, "link-key", FileMeta{Role: RoleOriginal, Name: "x.txt", Mime: "text/plain"})
+	if err == nil {
+		t.Fatal("ServeStoredFile succeeded, want refusal")
+	}
+	if rr.Body.Len() != 0 {
+		t.Errorf("body = %q, want nothing written", rr.Body.String())
 	}
 }

@@ -1,12 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/nananek/misskey-files-proxy/internal/assets"
 	"github.com/nananek/misskey-files-proxy/internal/netutil"
 )
 
@@ -46,10 +51,12 @@ func NewUpstreamProxy(addr string, logger *slog.Logger) http.Handler {
 			MaxIdleConnsPerHost:   16,
 			IdleConnTimeout:       90 * time.Second,
 		},
-		// Routes already sets the /files Content-Security-Policy on every response;
-		// Misskey sets the same one, so drop its copy rather than send it twice.
+		// Routes already sets the /files Content-Security-Policy and nosniff on
+		// every response; drop upstream's copies rather than send them twice.
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del("Content-Security-Policy")
+			res.Header.Del("X-Content-Type-Options")
+			suppressHTMLResponse(res)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -57,4 +64,63 @@ func NewUpstreamProxy(addr string, logger *slog.Logger) http.Handler {
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}
+}
+
+// suppressHTMLResponse replaces an HTML upstream response with the same 404
+// placeholder serveNotFound sends. Misskey's file server never answers a
+// /files key with HTML (uploads that are not browser-safe types are served as
+// application/octet-stream), so HTML here means the request fell through to
+// the web client's catch-all page instead of the file routes; relaying that
+// document under /files would put an HTML page on the file origin. That holds
+// for error responses too, not just successful ones. Redirects are left alone
+// even though their bodies are HTML, as are responses with no body to speak
+// of (204, 304).
+func suppressHTMLResponse(res *http.Response) {
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		return
+	}
+	if res.StatusCode == http.StatusNoContent || res.StatusCode == http.StatusNotModified {
+		return
+	}
+	// A missing or empty Content-Type is suppressed too: relayed as-is, the
+	// response would be content-sniffed by the next hop or the browser.
+	// Legitimate file responses always carry one.
+	suppress := true
+	for _, contentType := range res.Header.Values("Content-Type") {
+		mediaType, _, _ := strings.Cut(contentType, ";")
+		switch strings.ToLower(strings.TrimSpace(mediaType)) {
+		case "":
+			// Still no usable type; keep looking at any further values.
+		case "text/html", "application/xhtml+xml":
+			suppress = true
+		default:
+			suppress = false
+		}
+		if suppress && strings.TrimSpace(mediaType) != "" {
+			break
+		}
+	}
+	if !suppress {
+		return
+	}
+
+	// HEAD answers carry the placeholder's length but no body, matching GET.
+	body := assets.Placeholder
+	if res.Request != nil && res.Request.Method == http.MethodHead {
+		body = nil
+	}
+	res.Body.Close()
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	res.ContentLength = int64(len(assets.Placeholder))
+	res.StatusCode = http.StatusNotFound
+	res.Status = strconv.Itoa(http.StatusNotFound) + " " + http.StatusText(http.StatusNotFound)
+	res.Trailer = nil
+	// Drop every upstream header rather than enumerating the dangerous ones:
+	// the placeholder response needs none of them.
+	for h := range res.Header {
+		delete(res.Header, h)
+	}
+	res.Header.Set("Content-Type", "image/png")
+	res.Header.Set("Cache-Control", "max-age=86400")
+	res.Header.Set("Content-Length", strconv.Itoa(len(assets.Placeholder)))
 }
