@@ -61,6 +61,38 @@ func TestStoreLookupAndMarkMigrated(t *testing.T) {
 	if got.R2Key != "legacy/abc123-v2" {
 		t.Errorf("expected overwritten r2_key, got %q", got.R2Key)
 	}
+
+	second := MigratedFile{
+		AccessKey:   "def456",
+		R2Key:       "legacy/def456",
+		ContentType: "image/png",
+		Size:        7,
+		MigratedAt:  time.Now().UTC().Truncate(time.Second),
+	}
+	if err := st.MarkMigrated(ctx, second); err != nil {
+		t.Fatalf("MarkMigrated second: %v", err)
+	}
+	list, err := st.ListMigrated(ctx)
+	if err != nil {
+		t.Fatalf("ListMigrated: %v", err)
+	}
+	if len(list) != 2 || list[0].AccessKey != "abc123" || list[1].AccessKey != "def456" {
+		t.Fatalf("ListMigrated = %+v, want abc123 then def456", list)
+	}
+	if err := st.DeleteMigrated(ctx, "abc123"); err != nil {
+		t.Fatalf("DeleteMigrated: %v", err)
+	}
+	// Deleting an absent record is idempotent.
+	if err := st.DeleteMigrated(ctx, "abc123"); err != nil {
+		t.Fatalf("DeleteMigrated absent: %v", err)
+	}
+	list, err = st.ListMigrated(ctx)
+	if err != nil {
+		t.Fatalf("ListMigrated after delete: %v", err)
+	}
+	if len(list) != 1 || list[0].AccessKey != "def456" {
+		t.Fatalf("ListMigrated after delete = %+v, want only def456", list)
+	}
 }
 
 func TestStoreReopenPersists(t *testing.T) {

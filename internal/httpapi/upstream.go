@@ -61,6 +61,7 @@ func NewUpstreamProxy(addr string, logger *slog.Logger) http.Handler {
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			logger.Error("upstream request failed", "path", r.URL.Path, "err", err)
+			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}
@@ -104,6 +105,9 @@ func suppressHTMLResponse(res *http.Response) {
 		return
 	}
 
+	isServerError := res.StatusCode >= 500
+	upstreamNoStore := hasNoStore(res.Header)
+
 	// HEAD answers carry the placeholder's length but no body, matching GET.
 	body := assets.Placeholder
 	if res.Request != nil && res.Request.Method == http.MethodHead {
@@ -112,8 +116,10 @@ func suppressHTMLResponse(res *http.Response) {
 	res.Body.Close()
 	res.Body = io.NopCloser(bytes.NewReader(body))
 	res.ContentLength = int64(len(assets.Placeholder))
-	res.StatusCode = http.StatusNotFound
-	res.Status = strconv.Itoa(http.StatusNotFound) + " " + http.StatusText(http.StatusNotFound)
+	if !isServerError {
+		res.StatusCode = http.StatusNotFound
+		res.Status = strconv.Itoa(http.StatusNotFound) + " " + http.StatusText(http.StatusNotFound)
+	}
 	res.Trailer = nil
 	// Drop every upstream header rather than enumerating the dangerous ones:
 	// the placeholder response needs none of them.
@@ -121,6 +127,25 @@ func suppressHTMLResponse(res *http.Response) {
 		delete(res.Header, h)
 	}
 	res.Header.Set("Content-Type", "image/png")
-	res.Header.Set("Cache-Control", "max-age=86400")
+	switch {
+	case isServerError:
+		// Keep the upstream status, but never cache a transient error response.
+		res.Header.Set("Cache-Control", "no-store")
+	case upstreamNoStore:
+		res.Header.Set("Cache-Control", "no-store")
+	default:
+		res.Header.Set("Cache-Control", "max-age=86400")
+	}
 	res.Header.Set("Content-Length", strconv.Itoa(len(assets.Placeholder)))
+}
+
+func hasNoStore(header http.Header) bool {
+	for _, value := range header.Values("Cache-Control") {
+		for _, directive := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(directive), "no-store") {
+				return true
+			}
+		}
+	}
+	return false
 }

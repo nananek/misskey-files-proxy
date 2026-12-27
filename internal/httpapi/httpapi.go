@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/nananek/misskey-files-proxy/internal/assets"
@@ -133,6 +134,7 @@ func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
 	rec, err := s.State.Lookup(ctx, key)
 	if err != nil {
 		s.logger().Error("state lookup failed", "key", key, "err", err)
+		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
@@ -171,6 +173,7 @@ func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.logger().Error("drive index lookup failed", "key", key, "err", err)
+		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
@@ -191,8 +194,14 @@ func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := localstore.ServeStoredFile(w, r, s.FilesDir, key, resolved.Meta); err != nil {
-		s.logger().Warn("stored file missing on disk despite drive_file row", "key", key, "err", err)
-		serveNotFound(w, r)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, localstore.ErrNotRegularFile) {
+			s.logger().Warn("stored file missing on disk despite drive_file row", "key", key, "err", err)
+			serveNotFound(w, r)
+			return
+		}
+		s.logger().Error("stored file could not be served", "key", key, "err", err)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 }

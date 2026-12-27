@@ -105,3 +105,37 @@ func (s *Store) MarkMigrated(ctx context.Context, rec MigratedFile) error {
 	}
 	return nil
 }
+
+// ListMigrated returns every migration record, ordered by access key.
+func (s *Store) ListMigrated(ctx context.Context) ([]MigratedFile, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT access_key, r2_key, content_type, size, migrated_at
+		FROM migrated_files ORDER BY access_key`)
+	if err != nil {
+		return nil, fmt.Errorf("state: list migrated: %w", err)
+	}
+	defer rows.Close()
+
+	var records []MigratedFile
+	for rows.Next() {
+		var rec MigratedFile
+		if err := rows.Scan(&rec.AccessKey, &rec.R2Key, &rec.ContentType, &rec.Size, &rec.MigratedAt); err != nil {
+			return nil, fmt.Errorf("state: scan migrated: %w", err)
+		}
+		records = append(records, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("state: list migrated rows: %w", err)
+	}
+	return records, nil
+}
+
+// DeleteMigrated removes the migration record for accessKey. It is idempotent:
+// deleting a key that is not recorded succeeds.
+func (s *Store) DeleteMigrated(ctx context.Context, accessKey string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM migrated_files WHERE access_key = ?`, accessKey)
+	if err != nil {
+		return fmt.Errorf("state: delete migrated: %w", err)
+	}
+	return nil
+}

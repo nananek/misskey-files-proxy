@@ -285,9 +285,11 @@ func OpenStoredFile(filesDir, key string) (*os.File, error) {
 // own FileServerDriveHandler would for the `stored` (non-remote) case, and delegating
 // Range/If-Range/HEAD handling to net/http's ServeContent.
 //
-// It returns an error when the physical file is missing (os.IsNotExist), is not a
-// regular file, or is a symbolic link; callers should treat all of
-// these the same as a not-found key.
+// It returns an error when the physical file cannot be served: missing
+// (os.ErrNotExist), not a regular file or a symbolic link (ErrNotRegularFile),
+// or any other filesystem error (e.g. EACCES/EIO). Callers should map only
+// os.ErrNotExist and ErrNotRegularFile to not-found and treat other errors as
+// server errors.
 func ServeStoredFile(w http.ResponseWriter, r *http.Request, filesDir, key string, meta FileMeta) error {
 	f, err := OpenStoredFile(filesDir, key)
 	if err != nil {

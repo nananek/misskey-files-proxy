@@ -1,7 +1,7 @@
-// Package r2 uploads migrated file bytes to Cloudflare R2 via its S3-compatible API.
-// The bucket/key namespace used here is entirely owned by misskey-files-proxy and is
-// deliberately kept separate from anything Misskey's own built-in objectStorage
-// feature might use.
+// Package r2 uploads and deletes migrated file bytes in Cloudflare R2 via its
+// S3-compatible API. The bucket/key namespace used here is entirely owned by
+// misskey-files-proxy and is deliberately kept separate from anything Misskey's
+// own built-in objectStorage feature might use.
 package r2
 
 import (
@@ -16,7 +16,7 @@ import (
 	"github.com/nananek/misskey-files-proxy/internal/config"
 )
 
-// Client uploads objects to a single R2 bucket under a configured key prefix.
+// Client uploads and deletes objects in a single R2 bucket under a configured key prefix.
 type Client struct {
 	s3            *s3.Client
 	bucket        string
@@ -87,6 +87,19 @@ func (c *Client) Upload(ctx context.Context, p UploadParams) error {
 	})
 	if err != nil {
 		return fmt.Errorf("r2: put object %q: %w", p.Key, err)
+	}
+	return nil
+}
+
+// DeleteObject deletes a single object from the bucket. S3-compatible
+// DeleteObject is idempotent: deleting a key that is already absent succeeds.
+func (c *Client) DeleteObject(ctx context.Context, key string) error {
+	_, err := c.s3.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(c.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return fmt.Errorf("r2: delete object %q: %w", key, err)
 	}
 	return nil
 }
