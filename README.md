@@ -16,8 +16,9 @@ For `GET/HEAD /files/:key`:
 1. Look up `:key` in its own SQLite state store. If it's there, the key has
    already been migrated: **302** to its R2 public URL, as long as the
    `drive_file` row still exists (a deleted file stops redirecting and answers
-   **404** instead). If Postgres cannot be reached to check, the redirect still
-   happens, so migrated files stay available while the database is down.
+   **404** instead; the next `mfp-migrate` run deletes the orphaned R2 object
+   and its state record). If Postgres cannot be reached to check, the redirect
+   still happens, so migrated files stay available while the database is down.
    The 302 itself carries the same CSP and `nosniff` headers as local
    responses; the object response at the R2 public URL does not, so set
    `X-Content-Type-Options: nosniff` and a restrictive
@@ -148,6 +149,13 @@ each physical key it finds on disk to R2, recording progress in the SQLite
 state store as it goes. It's safe to re-run: already-migrated keys are
 skipped, and it never touches Misskey's database or deletes local files.
 
+Each pass also reconciles the state store against `drive_file`: when a
+migrated key is no longer referenced by any `drive_file` row (file deleted,
+account deleted, moderation removal), `mfp-migrate` deletes that object from R2
+and removes the state record, so the public R2 URL stops serving the removed
+bytes. If Postgres cannot be queried for a key during reconciliation, the
+object is left untouched until a later run can confirm the row is gone.
+
 ```sh
 # See what would happen first:
 mfp-migrate -config config.yaml -dry-run
@@ -166,11 +174,13 @@ Once a key is recorded as migrated, `mfp-server` will 302 requests for it to
 
 ### Freeing disk space
 
-`mfp-migrate` intentionally does **not** delete anything. Once you've spot
-checked that migrated keys serve correctly from R2 (and are comfortable with
-however long a retention window you want), deleting the corresponding files
-under `filesDir` is a separate, deliberate, manual step — this tool has no
-automated cleanup path, on purpose.
+`mfp-migrate` intentionally does **not** delete local files under
+`filesDir` (it does delete R2 objects and state records for keys whose
+`drive_file` row is gone, as described above). Once you've spot checked that
+migrated keys serve correctly from R2 (and are comfortable with however long a
+retention window you want), deleting the corresponding files under `filesDir`
+is a separate, deliberate, manual step — this tool has no automated local-file
+cleanup path, on purpose.
 
 ## Known limitations (deliberately out of scope)
 

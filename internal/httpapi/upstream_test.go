@@ -103,6 +103,9 @@ func TestUpstreamProxyUnreachableIs502(t *testing.T) {
 	if rr.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rr.Code)
 	}
+	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
 }
 
 // A successful HTML answer from upstream is not a file response (Misskey serves
@@ -171,24 +174,33 @@ func TestUpstreamProxyPassesFileAndRedirectThrough(t *testing.T) {
 }
 
 // HTML is suppressed on error responses and with an empty Content-Type too,
-// and no upstream header survives the replacement. HEAD keeps the
-// placeholder's Content-Length.
+// and no upstream header survives the replacement. Upper 4xx/2xx catch-all
+// HTML still becomes the 404 placeholder; 5xx keeps its status and is never
+// cached. HEAD keeps the placeholder's Content-Length.
 func TestUpstreamProxySuppressesErrorHTMLResponse(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		status      int
-		contentType string
-		method      string
+		name            string
+		status          int
+		contentType     string
+		method          string
+		upstreamNoStore bool
+		wantStatus      int
+		wantCache       string
 	}{
-		{"error html", http.StatusInternalServerError, "text/html", http.MethodGet},
-		{"not found html", http.StatusNotFound, "text/html; charset=utf-8", http.MethodGet},
-		{"empty content type", http.StatusOK, "", http.MethodGet},
-		{"head html", http.StatusOK, "text/html", http.MethodHead},
+		{"error html", http.StatusInternalServerError, "text/html", http.MethodGet, false, http.StatusInternalServerError, "no-store"},
+		{"server error empty content type", http.StatusServiceUnavailable, "", http.MethodGet, true, http.StatusServiceUnavailable, "no-store"},
+		{"not found html", http.StatusNotFound, "text/html; charset=utf-8", http.MethodGet, false, http.StatusNotFound, "max-age=86400"},
+		{"not found html no-store preserved", http.StatusNotFound, "text/html", http.MethodGet, true, http.StatusNotFound, "no-store"},
+		{"empty content type", http.StatusOK, "", http.MethodGet, false, http.StatusNotFound, "max-age=86400"},
+		{"head html", http.StatusOK, "text/html", http.MethodHead, false, http.StatusNotFound, "max-age=86400"},
 	} {
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header()["Content-Type"] = []string{tc.contentType}
 			w.Header().Set("Refresh", "0; url=/elsewhere")
 			w.Header().Set("Location", "/elsewhere")
+			if tc.upstreamNoStore {
+				w.Header().Set("Cache-Control", "no-store")
+			}
 			w.WriteHeader(tc.status)
 			_, _ = io.WriteString(w, "<!doctype html><title>app</title>")
 		}))
@@ -198,8 +210,11 @@ func TestUpstreamProxySuppressesErrorHTMLResponse(t *testing.T) {
 		h.ServeHTTP(rr, httptest.NewRequest(tc.method, "/files/somekey", nil))
 		upstream.Close()
 
-		if rr.Code != http.StatusNotFound {
-			t.Errorf("%s: status = %d, want 404", tc.name, rr.Code)
+		if rr.Code != tc.wantStatus {
+			t.Errorf("%s: status = %d, want %d", tc.name, rr.Code, tc.wantStatus)
+		}
+		if got := rr.Header().Get("Cache-Control"); got != tc.wantCache {
+			t.Errorf("%s: Cache-Control = %q, want %q", tc.name, got, tc.wantCache)
 		}
 		if got := rr.Header().Get("Refresh"); got != "" {
 			t.Errorf("%s: Refresh = %q, want it dropped", tc.name, got)
@@ -209,6 +224,9 @@ func TestUpstreamProxySuppressesErrorHTMLResponse(t *testing.T) {
 		}
 		if got := rr.Header().Get("Content-Length"); got != strconv.Itoa(len(assets.Placeholder)) {
 			t.Errorf("%s: Content-Length = %q, want %d", tc.name, got, len(assets.Placeholder))
+		}
+		if got := rr.Header().Get("Content-Type"); got != "image/png" {
+			t.Errorf("%s: Content-Type = %q, want image/png", tc.name, got)
 		}
 		if tc.method == http.MethodGet && !bytes.Equal(rr.Body.Bytes(), assets.Placeholder) {
 			t.Errorf("%s: body is not the placeholder image", tc.name)

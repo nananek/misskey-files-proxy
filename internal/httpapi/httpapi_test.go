@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nananek/misskey-files-proxy/internal/driveindex"
+	"github.com/nananek/misskey-files-proxy/internal/localstore"
 	"github.com/nananek/misskey-files-proxy/internal/state"
 )
 
@@ -149,4 +151,90 @@ func TestMigratedKeyRedirectRequiresDriveRow(t *testing.T) {
 			t.Errorf("%s: Location = %q, want none", c.name, loc)
 		}
 	}
+}
+
+func openTestState(t *testing.T) *state.Store {
+	t.Helper()
+	st, err := state.Open(filepath.Join(t.TempDir(), "state.sqlite3"))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// Missing and non-regular files stay cacheable 404s, while other filesystem
+// errors are 500 with no-store so a transient failure is not cached for a day.
+func TestStoredFileErrorsDistinguishNotFoundFromTransient(t *testing.T) {
+	filesDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(filesDir, "dir-key"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filesDir, "regular-key"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name       string
+		key        string
+		wantStatus int
+		wantCache  string
+	}{
+		{"missing", "missing-key", http.StatusNotFound, "max-age=86400"},
+		{"non-regular", "dir-key", http.StatusNotFound, "max-age=86400"},
+		{"filesystem error", strings.Repeat("a", 300), http.StatusInternalServerError, "no-store"},
+	}
+	for _, c := range cases {
+		srv := &Server{
+			FilesDir: filesDir,
+			State:    openTestState(t),
+			Index: fakeDriveIndex{resolved: driveindex.ResolvedFile{
+				StoredInternal: true,
+				Meta:           localstore.FileMeta{Role: localstore.RoleOriginal, Name: "x.txt", Mime: "text/plain"},
+			}},
+		}
+		rr := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/files/"+c.key, nil))
+
+		if rr.Code != c.wantStatus {
+			t.Errorf("%s: status = %d, want %d", c.name, rr.Code, c.wantStatus)
+		}
+		if got := rr.Header().Get("Cache-Control"); got != c.wantCache {
+			t.Errorf("%s: Cache-Control = %q, want %q", c.name, got, c.wantCache)
+		}
+	}
+}
+
+// State and index failures carry no-store so a transient DB error is not cached.
+func TestServerErrorsHaveNoStore(t *testing.T) {
+	t.Run("state lookup failure", func(t *testing.T) {
+		st := openTestState(t)
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		srv := &Server{State: st, Index: fakeDriveIndex{}}
+		rr := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/files/some-key", nil))
+		if rr.Code != http.StatusInternalServerError {
+			t.Errorf("status = %d, want 500", rr.Code)
+		}
+		if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", got)
+		}
+	})
+
+	t.Run("drive index failure", func(t *testing.T) {
+		srv := &Server{
+			State: openTestState(t),
+			Index: fakeDriveIndex{err: errors.New("postgres unavailable")},
+		}
+		rr := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/files/some-key", nil))
+		if rr.Code != http.StatusInternalServerError {
+			t.Errorf("status = %d, want 500", rr.Code)
+		}
+		if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", got)
+		}
+	})
 }
