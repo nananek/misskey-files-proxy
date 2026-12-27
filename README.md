@@ -174,11 +174,13 @@ Once a key is recorded as migrated, `mfp-server` will 302 requests for it to
 
 ### Freeing disk space
 
-`mfp-migrate` intentionally does **not** delete anything. Once you've spot
-checked that migrated keys serve correctly from R2 (and are comfortable with
-however long a retention window you want), deleting the corresponding files
-under `filesDir` is a separate, deliberate, manual step — this tool has no
-automated cleanup path, on purpose.
+`mfp-migrate` intentionally does **not** delete local files under
+`filesDir` (it does delete R2 objects and state records for keys whose
+`drive_file` row is gone, as described above). Once you've spot checked that
+migrated keys serve correctly from R2 (and are comfortable with however long a
+retention window you want), deleting the corresponding files under `filesDir`
+is a separate, deliberate, manual step — this tool has no automated local-file
+cleanup path, on purpose.
 
 ## Known limitations (deliberately out of scope)
 
